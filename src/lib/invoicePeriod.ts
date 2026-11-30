@@ -2,10 +2,10 @@ import type { InvoicePeriodType } from "@/generated/prisma/client";
 import { formatDisplayDate } from "@/lib/dates";
 
 /**
- * The one sentence the invoice document prints for a billing period, when
- * the invoice opts in (`showPeriodLine`). Lives here, not in
- * `documentService`, so the create/edit form can preview the exact text
- * beside its checkbox without pulling repositories into a client bundle.
+ * The standard billing-period sentence. The form inserts it into the items
+ * note as ordinary, editable text on request; the document prints the note
+ * exactly as written (`Docs/implementation_decisions.md` §26). Lives here,
+ * not in a service, because the client form builds it.
  */
 export function buildPeriodLine(
   periodStart: Date | null,
@@ -13,6 +13,84 @@ export function buildPeriodLine(
 ): string | null {
   if (!periodStart || !periodEnd) return null;
   return `Covers services rendered ${formatDisplayDate(periodStart)} – ${formatDisplayDate(periodEnd)}.`;
+}
+
+/** `buildPeriodLine` for the form's `yyyy-mm-dd` date-input strings; null unless both parse. */
+export function buildPeriodLineFromInputs(
+  periodStart: string | undefined,
+  periodEnd: string | undefined,
+): string | null {
+  if (!periodStart || !periodEnd) return null;
+  const start = new Date(periodStart);
+  const end = new Date(periodEnd);
+  if (Number.isNaN(start.getTime()) || Number.isNaN(end.getTime())) {
+    return null;
+  }
+  return buildPeriodLine(start, end);
+}
+
+const DISPLAY_DATE = String.raw`[A-Z][a-z]{2} \d{1,2}, \d{4}`;
+/** Matches a sentence `buildPeriodLine` produced, whatever its dates. */
+const STANDARD_PERIOD_LINE = new RegExp(
+  String.raw`Covers services rendered ${DISPLAY_DATE} – ${DISPLAY_DATE}\.`,
+  "g",
+);
+
+/** True when the note contains a standard period sentence (any dates). */
+export function hasStandardPeriodLine(note: string): boolean {
+  return new RegExp(STANDARD_PERIOD_LINE.source).test(note);
+}
+
+/** Puts the period sentence on the note's first line, above whatever is already there. */
+export function insertPeriodLine(note: string, periodLine: string): string {
+  const rest = note.trim();
+  return rest ? `${periodLine}\n${rest}` : periodLine;
+}
+
+/**
+ * Moves every standard period sentence in the note to `periodLine`, leaving
+ * the rest of the text alone. This is the no-AI path of the note's date
+ * refresh: exact, instant, and available without a provider.
+ */
+export function replaceStandardPeriodLines(
+  note: string,
+  periodLine: string,
+): string {
+  return note.replace(STANDARD_PERIOD_LINE, periodLine);
+}
+
+const MONTH_WORD = String.raw`\b(?:jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|june?|july?|aug(?:ust)?|sep(?:t(?:ember)?)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)\b\.?`;
+const DATE_PARTS = new RegExp(
+  String.raw`${MONTH_WORD}|\d+(?:st|nd|rd|th)?`,
+  "gi",
+);
+
+/**
+ * The note with every month name and number removed and whitespace
+ * collapsed: two notes that differ only in their dates reduce to the same
+ * string. Used to reject an AI date refresh that changed anything else.
+ */
+function withoutDates(note: string): string {
+  return note.replace(DATE_PARTS, "").replace(/\s+/g, " ").trim();
+}
+
+/** True when the note mentions a month name or a number — anything a date refresh could change. */
+export function mentionsDates(note: string): boolean {
+  return new RegExp(DATE_PARTS.source, "i").test(note);
+}
+
+/** True when `after` differs from `before` in dates only. */
+export function changedOnlyDates(before: string, after: string): boolean {
+  return withoutDates(before) === withoutDates(after);
+}
+
+/** Splits a note into the paragraphs every renderer prints, one per non-empty line. */
+export function noteParagraphs(note: string | null): string[] {
+  if (!note) return [];
+  return note
+    .split(/\r?\n/)
+    .map((line) => line.trim())
+    .filter((line) => line.length > 0);
 }
 
 /**

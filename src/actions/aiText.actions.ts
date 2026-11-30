@@ -52,10 +52,10 @@ const noteDatesRequestSchema = z.object({
 });
 
 /**
- * Autofill's note refresh: the previous invoice's items note with any dates
- * in it moved to this invoice's `periodStart`–`periodEnd`. Same contract as
- * `improveTextAction` — a failure is a normal, non-blocking result and the
- * form falls back to carrying the note over verbatim.
+ * The items note's date refresh (its refresh button, and Autofill): the
+ * note with any dates in it moved to the invoice's `periodStart`–`periodEnd`.
+ * Same contract as `improveTextAction` — a failure is a normal,
+ * non-blocking result and the form keeps the note as it was.
  */
 export async function updateNoteDatesAction(
   text: string,
@@ -86,7 +86,7 @@ export async function updateNoteDatesAction(
   if (!updated) {
     return {
       success: false,
-      error: "Couldn't update the note's dates — it was copied as written.",
+      error: "Couldn't update the note's dates — it was left as written.",
     };
   }
   return { success: true, data: { text: updated } };

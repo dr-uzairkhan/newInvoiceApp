@@ -30,7 +30,6 @@ function invoiceSummary(invoice: InvoiceListItem) {
     dueDate: invoice.dueDate,
     periodStart: invoice.periodStart,
     periodEnd: invoice.periodEnd,
-    showPeriodLine: invoice.showPeriodLine,
     subtotal: invoice.subtotal,
     total: invoice.total,
     currency: invoice.currency,
@@ -54,7 +53,6 @@ function invoiceDetail(invoice: InvoiceWithItems) {
     dueDate: invoice.dueDate,
     periodStart: invoice.periodStart,
     periodEnd: invoice.periodEnd,
-    showPeriodLine: invoice.showPeriodLine,
     subtotal: invoice.subtotal,
     total: invoice.total,
     currency: invoice.currency,
@@ -102,7 +100,6 @@ export function invoiceToInput(invoice: InvoiceWithItems): InvoiceInput {
       ? toDateInputValue(invoice.periodStart)
       : "",
     periodEnd: invoice.periodEnd ? toDateInputValue(invoice.periodEnd) : "",
-    showPeriodLine: invoice.showPeriodLine,
     convertedTotal: invoice.convertedTotal?.toString() ?? "",
     itemsNote: invoice.itemsNote ?? "",
     bottomNote: invoice.bottomNote ?? "",
@@ -222,7 +219,7 @@ export const previewNextInvoiceNumber = defineTool({
 export const createDraftInvoice = defineTool({
   name: "create_draft_invoice",
   title: "Create draft invoice",
-  description: `Creates a DRAFT invoice for a project. Omit invoiceNumber to use the project's next number for the issue date. Dates are yyyy-mm-dd. periodStart/periodEnd describe the billing period; they print on the document only when showPeriodLine is true (default false). ${ITEMS_DOC} The draft is reviewed and sent from the app or with mark_invoice_sent.`,
+  description: `Creates a DRAFT invoice for a project. Omit invoiceNumber to use the project's next number for the issue date. Dates are yyyy-mm-dd. periodStart/periodEnd record the billing period; the document does not print them on its own. To show the period, write it into itemsNote (e.g. "Covers services rendered Jul 1, 2026 – Jul 31, 2026." as its first line) — itemsNote prints exactly as written, one line per paragraph. ${ITEMS_DOC} The draft is reviewed and sent from the app or with mark_invoice_sent.`,
   inputSchema: {
     projectId: idSchema,
     ...invoiceBaseSchema.shape,
@@ -255,7 +252,7 @@ export const createDraftInvoice = defineTool({
 export const updateDraftInvoice = defineTool({
   name: "update_draft_invoice",
   title: "Update draft invoice",
-  description: `Updates a DRAFT invoice (sent invoices are locked). Only the fields you pass change; if you pass items, the whole item list is replaced. ${ITEMS_DOC}`,
+  description: `Updates a DRAFT invoice (sent invoices are locked). Only the fields you pass change; if you pass items, the whole item list is replaced. Changing periodStart/periodEnd does not touch itemsNote: if the note mentions the period, pass an updated itemsNote too. ${ITEMS_DOC}`,
   inputSchema: {
     invoiceId: idSchema,
     ...Object.fromEntries(

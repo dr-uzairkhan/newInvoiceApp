@@ -1,3 +1,4 @@
+import { noteParagraphs } from "@/lib/invoicePeriod";
 import { describe, expect, it } from "vitest";
 import ExcelJS from "exceljs";
 import { buildInvoiceWorkbook } from "@/lib/excel/buildInvoiceWorkbook";
@@ -53,7 +54,6 @@ function fakeData(
       },
     ],
     allItemsFlat: false,
-    periodLine: null,
     itemsNote: null,
     subtotal: "300",
     total: "300",
@@ -62,6 +62,10 @@ function fakeData(
     convertedCurrency: null,
     bottomNote: null,
     ...overrides,
+    // Mirrors documentService: the paragraphs follow itemsNote unless a test sets them.
+    itemsNoteParagraphs:
+      overrides.itemsNoteParagraphs ??
+      noteParagraphs(overrides.itemsNote ?? null),
   };
 }
 
@@ -267,12 +271,16 @@ describe("buildInvoiceWorkbook", () => {
   });
 });
 
-describe("buildInvoiceWorkbook — period line", () => {
-  it("writes the period sentence on its own row directly above the items note", async () => {
+describe("buildInvoiceWorkbook — items note lines", () => {
+  it("writes each line of the items note on its own row, in order", async () => {
     const buffer = await buildInvoiceWorkbook(
       fakeData({
-        periodLine: "Covers services rendered Jul 1, 2026 – Jul 31, 2026.",
-        itemsNote: "Retainer month 4",
+        itemsNote:
+          "Covers services rendered Jul 1, 2026 – Jul 31, 2026.\nRetainer month 4",
+        itemsNoteParagraphs: [
+          "Covers services rendered Jul 1, 2026 – Jul 31, 2026.",
+          "Retainer month 4",
+        ],
       }),
     );
     const wb = new ExcelJS.Workbook();
@@ -283,7 +291,9 @@ describe("buildInvoiceWorkbook — period line", () => {
       const first = row.getCell("A").value;
       if (typeof first === "string") values.push(first);
     });
-    const periodIndex = values.indexOf("Covers services rendered Jul 1, 2026 – Jul 31, 2026.");
+    const periodIndex = values.indexOf(
+      "Covers services rendered Jul 1, 2026 – Jul 31, 2026.",
+    );
     expect(periodIndex).toBeGreaterThan(-1);
     expect(values[periodIndex + 1]).toBe("Retainer month 4");
   });
