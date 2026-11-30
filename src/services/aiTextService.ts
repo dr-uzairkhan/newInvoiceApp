@@ -1,13 +1,15 @@
 import { z } from "zod";
 import { runWithFallback } from "@/lib/ai-providers/fallbackRunner";
 import { formatDisplayDate } from "@/lib/dates";
+import { changedOnlyDates } from "@/lib/invoicePeriod";
 
 /**
  * The AI capability in the app (`Docs/implementation_decisions.md` §19):
  * rewrite a single piece of text the admin already typed, for them to
  * review. Two entry points, both field-level: "Improve" (grammar and
- * clarity, facts untouched) and the Autofill date refresh (only the dates in
- * a carried-over note change). Neither sees any other field or saves
+ * clarity, facts untouched) and the items note's date refresh (only the
+ * dates in the note change; run by the note's refresh button and by
+ * Autofill). Neither sees any other field or saves
  * anything, and a provider failure simply yields `null` (the caller falls
  * back to the text as it was).
  */
@@ -54,12 +56,13 @@ async function improveText(
 }
 
 /**
- * Autofill carries the previous invoice's items note forward. Where that
- * note narrates a billing period ("1st – 15th Oct", "May - June 2026",
- * "Covers services rendered …"), the dates belong to the old invoice, so
- * the model is asked to move them to this invoice's period and change
- * nothing else — the note's own wording and date format stay as the admin
- * wrote them. A note with no dates must come back unchanged.
+ * An items note that narrates a billing period ("1st – 15th Oct",
+ * "May - June 2026", "Covers services rendered …") goes stale when the
+ * period changes or the note is carried over from the previous invoice. The
+ * model is asked to move those dates to the given period and change nothing
+ * else; the note's own wording and date format stay as the admin wrote
+ * them. A reply that changed anything besides dates and numbers is
+ * rejected (`null`), so the caller keeps the note as it was.
  */
 export function buildUpdateNoteDatesSystemPrompt(period: {
   start: Date;
@@ -90,7 +93,8 @@ async function updateNoteDates(
     userPrompt: original,
     schema: improvedTextSchema,
   });
-  return result?.text ?? null;
+  if (!result) return null;
+  return changedOnlyDates(original, result.text) ? result.text : null;
 }
 
 export const aiTextService = { improveText, updateNoteDates };

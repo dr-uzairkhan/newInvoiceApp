@@ -176,9 +176,8 @@ export async function buildInvoiceWorkbook(
     row += 1;
   });
 
-  // ── Period line, then items note (M14/M15) — unlabeled italic lines describing the items as a whole ──
-  for (const noteText of [data.periodLine, data.itemsNote]) {
-    if (!noteText) continue;
+  // ── Items note (M14/M15) — unlabeled italic lines describing the items as a whole, one row per line of the note ──
+  for (const noteText of data.itemsNoteParagraphs) {
     ws.getCell(`A${row}`).value = noteText;
     ws.getCell(`A${row}`).font = arial({
       size: 8,

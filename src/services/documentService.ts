@@ -1,5 +1,5 @@
 import type { InvoiceStatus } from "@/generated/prisma/client";
-import { buildPeriodLine } from "@/lib/invoicePeriod";
+import { noteParagraphs } from "@/lib/invoicePeriod";
 import type { InvoiceWithItems } from "@/repositories/invoiceRepository";
 import type { PaymentMethodField } from "@/repositories/paymentMethodRepository";
 import { decryptSecretOrRaw } from "@/lib/crypto/settingsEncryption";
@@ -41,16 +41,14 @@ export type InvoiceDocumentData = {
   items: InvoiceDocumentLineItem[];
   /** M48 — true when every item is Flat-amount (including the referral-credit row, if any); drives the single-Duration-column table layout shared by the preview, both PDF renderers, and Excel. */
   allItemsFlat: boolean;
-  /**
-   * "Covers services rendered <start> – <end>." when the invoice opts in
-   * (`showPeriodLine`) and both `periodStart` and `periodEnd` are set, else
-   * null. Printed by the preview, both PDF renderers and Excel directly
-   * above `itemsNote`, so the document always reflects the structured period
-   * fields rather than text typed at create time
-   * (`Docs/implementation_decisions.md` §26).
-   */
-  periodLine: string | null;
   itemsNote: string | null;
+  /**
+   * `itemsNote` split into its non-empty lines. Every renderer (preview,
+   * both PDF paths, Excel) prints one italic paragraph per entry, so a
+   * period sentence on the note's first line sits on its own line, exactly
+   * as typed (`Docs/implementation_decisions.md` §26).
+   */
+  itemsNoteParagraphs: string[];
   subtotal: string;
   total: string;
   currency: string;
@@ -58,9 +56,6 @@ export type InvoiceDocumentData = {
   convertedCurrency: string | null;
   bottomNote: string | null;
 };
-
-/** Re-exported for callers that already import document helpers from here; the builder itself lives in `@/lib/invoicePeriod`. */
-export { buildPeriodLine };
 
 /**
  * The single view-model assembler consumed
@@ -124,10 +119,8 @@ function assembleInvoiceDocumentData(
         durationText: item.durationText,
       })),
     allItemsFlat: invoice.items.every((item) => item.isFlatAmount),
-    periodLine: invoice.showPeriodLine
-      ? buildPeriodLine(invoice.periodStart, invoice.periodEnd)
-      : null,
     itemsNote: invoice.itemsNote,
+    itemsNoteParagraphs: noteParagraphs(invoice.itemsNote),
     subtotal: invoice.subtotal.toString(),
     total: invoice.total.toString(),
     currency: invoice.currency,

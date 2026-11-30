@@ -161,12 +161,11 @@ export function InvoiceDocument({
           )}
         </table>
 
-        {data.periodLine ? (
-          <p className={styles.itemsNote}>{data.periodLine}</p>
-        ) : null}
-        {data.itemsNote ? (
-          <p className={styles.itemsNote}>{data.itemsNote}</p>
-        ) : null}
+        {data.itemsNoteParagraphs.map((paragraph, index) => (
+          <p key={index} className={styles.itemsNote}>
+            {paragraph}
+          </p>
+        ))}
 
         <div className={styles.itemsBlockRule} />
 

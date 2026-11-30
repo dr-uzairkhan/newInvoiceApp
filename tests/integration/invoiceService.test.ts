@@ -13,6 +13,7 @@ import { partyService } from "@/services/partyService";
 import { paymentMethodService } from "@/services/paymentMethodService";
 import { partyAddressService } from "@/services/partyAddressService";
 import { prisma } from "@/lib/prisma";
+import { buildPeriodLine } from "@/lib/invoicePeriod";
 import type { InvoiceInput } from "@/lib/validation/invoice";
 import type { ProjectInput } from "@/lib/validation/project";
 import type { PartyInput } from "@/lib/validation/party";
@@ -882,24 +883,20 @@ describe("invoiceService.createDraft/updateDraft — billing period (M39)", () =
     expect(updated.periodEnd?.toISOString().slice(0, 10)).toBe("2026-02-28");
   });
 
-  it("stores showPeriodLine as false unless the input opts in, and flips it on a DRAFT save", async () => {
+  it("keeps a period sentence typed into itemsNote exactly, line breaks included", async () => {
     const { project } = await createTestProject();
+    const note =
+      "Covers services rendered Jan 1, 2026 – Jan 31, 2026.\nRetainer month 4";
     const invoice = await invoiceService.createDraft(
       project.id,
-      baseInvoiceInput({ periodStart: "2026-01-01", periodEnd: "2026-01-31" }),
-    );
-    createdInvoiceIds.push(invoice.id);
-    expect(invoice.showPeriodLine).toBe(false);
-
-    const updated = await invoiceService.updateDraft(
-      invoice.id,
       baseInvoiceInput({
         periodStart: "2026-01-01",
         periodEnd: "2026-01-31",
-        showPeriodLine: true,
+        itemsNote: note,
       }),
     );
-    expect(updated.showPeriodLine).toBe(true);
+    createdInvoiceIds.push(invoice.id);
+    expect(invoice.itemsNote).toBe(note);
   });
 });
 
@@ -1669,5 +1666,118 @@ describe("migration: strip the generated period sentence out of itemsNote", () =
     expect(noteOf(unrelated.id)).toBe("Retainer month 4");
     // No structured dates to print from — the hand-typed sentence must survive.
     expect(noteOf(noDates.id)).toBe(sentence);
+  });
+});
+
+describe("migration: move the printed period line into itemsNote", () => {
+  // Replays the migration's UPDATE against fixture rows. The column it reads
+  // ("showPeriodLine") no longer exists once the migration has run, so the
+  // test re-adds it inside a transaction and rolls everything back after
+  // reading the results; the fixture rows themselves are cleaned up by
+  // afterEach as usual.
+  async function readMigrationUpdate(): Promise<string> {
+    const { readdirSync, readFileSync } = await import("node:fs");
+    const { join } = await import("node:path");
+    const dir = join(process.cwd(), "prisma", "migrations");
+    const folder = readdirSync(dir).find((name) =>
+      name.endsWith("_period_line_into_items_note"),
+    );
+    if (!folder) throw new Error("migration folder not found");
+    const sql = readFileSync(join(dir, folder, "migration.sql"), "utf8");
+    const statements = sql
+      .split(";")
+      .map((chunk) =>
+        chunk
+          .split("\n")
+          .filter((line) => !line.trim().startsWith("--"))
+          .join("\n")
+          .trim(),
+      )
+      .filter((statement) => statement.startsWith("UPDATE"));
+    expect(statements).toHaveLength(1);
+    return statements[0];
+  }
+
+  it("writes the same sentence the renderer printed as the note's first line, only for opted-in invoices with both dates", async () => {
+    const { project } = await createTestProject();
+    const sep = { periodStart: "2026-09-05", periodEnd: "2026-09-30" };
+    const optedInEmpty = await invoiceService.createDraft(
+      project.id,
+      baseInvoiceInput({ invoiceNumber: "TM-01", ...sep }),
+    );
+    const optedInWithNote = await invoiceService.createDraft(
+      project.id,
+      baseInvoiceInput({
+        invoiceNumber: "TM-02",
+        ...sep,
+        itemsNote: "Retainer month 4",
+      }),
+    );
+    const optedOut = await invoiceService.createDraft(
+      project.id,
+      baseInvoiceInput({
+        invoiceNumber: "TM-03",
+        ...sep,
+        itemsNote: "Retainer month 4",
+      }),
+    );
+    const missingEnd = await invoiceService.createDraft(
+      project.id,
+      baseInvoiceInput({
+        invoiceNumber: "TM-04",
+        periodStart: "2026-09-05",
+        periodEnd: "",
+      }),
+    );
+    const ids = [
+      optedInEmpty.id,
+      optedInWithNote.id,
+      optedOut.id,
+      missingEnd.id,
+    ];
+    createdInvoiceIds.push(...ids);
+    const update = await readMigrationUpdate();
+
+    const rollback = new Error("rollback");
+    let rows: { id: string; itemsNote: string | null }[] = [];
+    await prisma
+      .$transaction(async (tx) => {
+        await tx.$executeRawUnsafe(
+          `ALTER TABLE "Invoice" ADD COLUMN "showPeriodLine" BOOLEAN NOT NULL DEFAULT false`,
+        );
+        await tx.$executeRawUnsafe(
+          `UPDATE "Invoice" SET "showPeriodLine" = true WHERE id = ANY($1::text[])`,
+          [optedInEmpty.id, optedInWithNote.id, missingEnd.id],
+        );
+        await tx.$executeRawUnsafe(`${update} AND id = ANY($1::text[])`, ids);
+        rows = await tx.$queryRawUnsafe(
+          `SELECT id, "itemsNote" FROM "Invoice" WHERE id = ANY($1::text[])`,
+          ids,
+        );
+        throw rollback;
+      })
+      .catch((error: unknown) => {
+        if (error !== rollback) throw error;
+      });
+
+    const sentence = buildPeriodLine(
+      new Date("2026-09-05T00:00:00.000Z"),
+      new Date("2026-09-30T00:00:00.000Z"),
+    );
+    expect(sentence).toBe(
+      "Covers services rendered Sep 5, 2026 – Sep 30, 2026.",
+    );
+    const noteOf = (id: string) => rows.find((row) => row.id === id)?.itemsNote;
+    expect(noteOf(optedInEmpty.id)).toBe(sentence);
+    expect(noteOf(optedInWithNote.id)).toBe(`${sentence}\nRetainer month 4`);
+    expect(noteOf(optedOut.id)).toBe("Retainer month 4");
+    expect(noteOf(missingEnd.id)).toBeNull();
+
+    // The rollback left the real rows and schema untouched.
+    const after = await prisma.invoice.findUniqueOrThrow({
+      where: { id: optedInEmpty.id },
+    });
+    expect(after.itemsNote).toBeNull();
+    expect("showPeriodLine" in after).toBe(false);
   });
 });

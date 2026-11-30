@@ -3,7 +3,7 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { Controller, useForm } from "react-hook-form";
+import { useForm } from "react-hook-form";
 import { zodResolver } from "@hookform/resolvers/zod";
 import { toast } from "sonner";
 import { invoiceSchema, type InvoiceInput } from "@/lib/validation/invoice";
@@ -16,18 +16,24 @@ import { LineItemsEditor } from "@/components/invoice/LineItemsEditor";
 import { FormField } from "@/components/shared/FormField";
 import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
-import { Checkbox } from "@/components/ui/checkbox";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent } from "@/components/ui/card";
 import type { InvoiceAutofillData } from "@/services/invoiceService";
-import { buildPeriodLine, computeDueDate } from "@/lib/invoicePeriod";
+import {
+  buildPeriodLineFromInputs,
+  computeDueDate,
+  hasStandardPeriodLine,
+  insertPeriodLine,
+  mentionsDates,
+  replaceStandardPeriodLines,
+} from "@/lib/invoicePeriod";
 import { withReturnTo, resolveBackTarget } from "@/lib/backNavigation";
 import type {
   DisplayCurrency,
   InvoicePeriodType,
   ProjectCurrencyMode,
 } from "@/generated/prisma/client";
-import { Sparkles, X } from "lucide-react";
+import { CalendarPlus, RefreshCw, Sparkles, X } from "lucide-react";
 import { ImproveTextButton } from "@/components/invoice/ImproveTextButton";
 import { updateNoteDatesAction } from "@/actions/aiText.actions";
 import type { ImproveTextField } from "@/services/aiTextService";
@@ -208,7 +214,6 @@ export function InvoiceForm({
       dueDate: "",
       periodStart: "",
       periodEnd: "",
-      showPeriodLine: false,
       convertedTotal: "",
       itemsNote: "",
       bottomNote: "",
@@ -240,16 +245,8 @@ export function InvoiceForm({
   const issueDate = watch("issueDate");
   const periodStart = watch("periodStart");
   const periodEnd = watch("periodEnd");
-  /** The exact sentence the document will print if the checkbox below is on; null until both dates are set. */
-  const periodLinePreview = (() => {
-    if (!periodStart || !periodEnd) return null;
-    const start = new Date(periodStart);
-    const end = new Date(periodEnd);
-    if (Number.isNaN(start.getTime()) || Number.isNaN(end.getTime())) {
-      return null;
-    }
-    return buildPeriodLine(start, end);
-  })();
+  /** The standard period sentence for the current dates; null until both are set. */
+  const periodLine = buildPeriodLineFromInputs(periodStart, periodEnd);
 
   useEffect(() => {
     if (mode !== "create" || !project.invoicePeriodType || !issueDate) return;
@@ -348,11 +345,152 @@ export function InvoiceForm({
    */
   const itemsNoteValue = watch("itemsNote");
   const bottomNoteValue = watch("bottomNote");
+
+  /**
+   * The billing period lives in the items note as ordinary text
+   * (Docs/implementation_decisions.md §26). "Add period" puts the standard
+   * sentence on the note's first line; the refresh button moves the dates
+   * already in the note to the current period, only when clicked. The
+   * period the note was last written for is tracked so a hint can point at
+   * the refresh button after the dates change.
+   */
+  const periodKey = `${periodStart ?? ""}|${periodEnd ?? ""}`;
+  const [notePeriodKey, setNotePeriodKey] = useState(periodKey);
+  const [noteRefreshPending, setNoteRefreshPending] = useState(false);
+  const itemsNoteText = itemsNoteValue?.trim() ?? "";
+  const noteLooksStale =
+    periodLine !== null &&
+    itemsNoteText.length > 0 &&
+    ((hasStandardPeriodLine(itemsNoteText) &&
+      !itemsNoteText.includes(periodLine)) ||
+      (periodKey !== notePeriodKey && mentionsDates(itemsNoteText)));
+
+  function writeItemsNote(text: string, flash: boolean) {
+    setValue("itemsNote", text, { shouldValidate: true, shouldDirty: true });
+    setNotePeriodKey(periodKey);
+    if (flash) {
+      setImprovedField("itemsNote");
+      window.setTimeout(() => setImprovedField(null), 1500);
+    }
+  }
+
+  function addPeriodToNote() {
+    if (!periodLine) return;
+    const original = String(getValues("itemsNote") ?? "");
+    writeItemsNote(insertPeriodLine(original, periodLine), true);
+  }
+
+  async function refreshNoteDates() {
+    const start = getValues("periodStart");
+    const end = getValues("periodEnd");
+    const line = buildPeriodLineFromInputs(start, end);
+    const original = String(getValues("itemsNote") ?? "").trim();
+    if (!line || !start || !end || !original) return;
+
+    const undo = {
+      label: "Undo",
+      onClick: () => writeItemsNote(original, true),
+    };
+    // The standard sentence is fixed exactly, without AI.
+    const fixed = replaceStandardPeriodLines(original, line);
+    // Only the standard sentence carries dates: no AI call needed.
+    const otherDates = mentionsDates(replaceStandardPeriodLines(fixed, ""));
+    if (!aiConfigured || !otherDates) {
+      if (fixed === original) {
+        if (otherDates) {
+          toast.info(
+            "No AI provider is connected, so only the standard period sentence can be updated. Edit these dates by hand.",
+          );
+        } else {
+          toast.info("The note's dates already match the period.");
+          setNotePeriodKey(periodKey);
+        }
+        return;
+      }
+      writeItemsNote(fixed, true);
+      toast.success(
+        otherDates
+          ? "The period sentence was updated; edit the note's other dates by hand."
+          : "Dates updated to match the period.",
+        { action: undo },
+      );
+      return;
+    }
+
+    setNoteRefreshPending(true);
+    try {
+      const result = await updateNoteDatesAction(fixed, start, end);
+      // Typed into the note while the request ran: keep what they typed.
+      if (String(getValues("itemsNote") ?? "").trim() !== original) return;
+      const next = result.success ? result.data.text : fixed;
+      if (!result.success && fixed === original) {
+        toast.error(result.error);
+        return;
+      }
+      if (next === original) {
+        toast.info("The note's dates already match the period.");
+        setNotePeriodKey(periodKey);
+        return;
+      }
+      writeItemsNote(next, true);
+      toast.success(
+        result.success
+          ? "Dates updated to match the period — review before saving."
+          : "The period sentence was updated; other dates in the note were left as written.",
+        { action: undo },
+      );
+    } finally {
+      setNoteRefreshPending(false);
+    }
+  }
+
+  function itemsNotePeriodActions() {
+    const add =
+      periodLine && !hasStandardPeriodLine(itemsNoteText) ? (
+        <Button
+          type="button"
+          variant="ghost"
+          size="xs"
+          className="h-5 px-1.5 text-[10px] font-semibold normal-case tracking-normal text-muted-foreground"
+          onClick={addPeriodToNote}
+          title={`Adds “${periodLine}” as the note's first line`}
+          aria-label="Add the billing period to the items note"
+        >
+          <CalendarPlus className="h-3 w-3" />
+          Add period
+        </Button>
+      ) : null;
+    const refresh =
+      periodLine && itemsNoteText ? (
+        <Button
+          type="button"
+          variant="ghost"
+          size="xs"
+          className="h-5 w-5 px-0 text-muted-foreground"
+          disabled={noteRefreshPending}
+          onClick={() => void refreshNoteDates()}
+          title="Update the dates in this note to match the period"
+          aria-label="Update the dates in the items note to match the period"
+        >
+          <RefreshCw
+            className={`h-3 w-3 ${noteRefreshPending ? "animate-spin" : ""}`}
+          />
+        </Button>
+      ) : null;
+    return (
+      <>
+        {add}
+        {refresh}
+      </>
+    );
+  }
   function noteLabelActions(
     field: "itemsNote" | "bottomNote",
     value: string | undefined,
   ) {
     const improve = improveButton(field, field);
+    const periodActions =
+      field === "itemsNote" ? itemsNotePeriodActions() : null;
     const clear = value?.trim() ? (
       <Button
         type="button"
@@ -370,9 +508,10 @@ export function InvoiceForm({
         Clear
       </Button>
     ) : null;
-    if (!improve && !clear) return null;
+    if (!improve && !clear && !periodActions) return null;
     return (
       <span className="inline-flex items-center gap-1">
+        {periodActions}
         {improve}
         {clear}
       </span>
@@ -409,10 +548,16 @@ export function InvoiceForm({
       let datesUpdated = false;
       const start = getValues("periodStart");
       const end = getValues("periodEnd");
+      const line = buildPeriodLineFromInputs(start, end);
+      if (line && itemsNote.trim()) {
+        const fixed = replaceStandardPeriodLines(itemsNote.trim(), line);
+        datesUpdated = fixed !== itemsNote.trim();
+        itemsNote = fixed;
+      }
       if (aiConfigured && itemsNote.trim() && start && end) {
         const result = await updateNoteDatesAction(itemsNote, start, end);
         if (result.success) {
-          datesUpdated = result.data.text !== itemsNote.trim();
+          datesUpdated ||= result.data.text !== itemsNote.trim();
           itemsNote = result.data.text;
         }
       }
@@ -423,6 +568,7 @@ export function InvoiceForm({
         itemsNote,
         bottomNote: autofillData.bottomNote,
       });
+      if (datesUpdated) setNotePeriodKey(`${start ?? ""}|${end ?? ""}`);
       toast.success(
         datesUpdated
           ? "Filled in from the last invoice — the note's dates now match this invoice's period. Review before saving."
@@ -564,7 +710,8 @@ export function InvoiceForm({
                   />
                   <p className="text-[11px] text-muted-foreground">
                     Optional — the billing period this invoice covers, not when
-                    it&rsquo;s due
+                    it&rsquo;s due. To print it, use &ldquo;Add period&rdquo; on
+                    the Items Note.
                   </p>
                 </FormField>
                 <FormField
@@ -578,43 +725,6 @@ export function InvoiceForm({
                     {...register("periodEnd")}
                   />
                 </FormField>
-              </div>
-
-              {/*
-                Off by default: the period dates feed the dashboard's
-                "period covered" views on their own; printing them on the
-                document is a per-invoice choice
-                (Docs/implementation_decisions.md §26).
-              */}
-              <div className="flex items-start gap-2">
-                <Controller
-                  name="showPeriodLine"
-                  control={control}
-                  render={({ field }) => (
-                    <Checkbox
-                      id="showPeriodLine"
-                      className="mt-0.5"
-                      checked={field.value ?? false}
-                      onCheckedChange={(checked) =>
-                        field.onChange(checked === true)
-                      }
-                      disabled={!periodLinePreview}
-                    />
-                  )}
-                />
-                <div className="flex flex-col gap-0.5">
-                  <label
-                    htmlFor="showPeriodLine"
-                    className="text-[13px] font-medium text-foreground"
-                  >
-                    Print the covered period on the invoice
-                  </label>
-                  <p className="text-[11px] text-muted-foreground">
-                    {periodLinePreview
-                      ? `Adds “${periodLinePreview}” under the line items.`
-                      : "Set both period dates to enable this."}
-                  </p>
-                </div>
               </div>
 
               {project.currencyMode === "DUAL" ? (
@@ -669,9 +779,16 @@ export function InvoiceForm({
                 <Textarea
                   id="itemsNote"
                   rows={2}
-                  placeholder="Optional — describes the line items as a whole, shown italicized below them"
+                  placeholder="Optional — describes the line items as a whole, shown italicized below them. Each line prints as its own line."
                   {...register("itemsNote")}
                 />
+                {noteLooksStale ? (
+                  <p className="text-[11px] text-muted-foreground">
+                    The period dates changed — use{" "}
+                    <RefreshCw className="inline h-3 w-3 align-[-2px]" /> to
+                    update the dates in this note.
+                  </p>
+                ) : null}
               </FormField>
 
               <FormField

@@ -18,7 +18,6 @@ function fakeInvoice(
     dueDate: new Date("2026-01-15"),
     periodStart: null,
     periodEnd: null,
-    showPeriodLine: false,
     subtotal: new Prisma.Decimal("300"),
     total: new Prisma.Decimal("300"),
     currency: "USD",
@@ -305,53 +304,30 @@ describe("documentService.assembleInvoiceDocumentData", () => {
   });
 });
 
-describe("documentService.assembleInvoiceDocumentData — period line", () => {
-  it("derives the period sentence from periodStart/periodEnd, independent of itemsNote", () => {
+describe("documentService.assembleInvoiceDocumentData — items note paragraphs", () => {
+  it("splits itemsNote into one paragraph per non-empty line", () => {
     const data = documentService.assembleInvoiceDocumentData(
       fakeInvoice({
-        showPeriodLine: true,
         periodStart: new Date("2026-07-01T00:00:00.000Z"),
         periodEnd: new Date("2026-07-31T00:00:00.000Z"),
-        itemsNote: "Retainer month 4",
+        itemsNote:
+          "Covers services rendered Jul 1, 2026 – Jul 31, 2026.\n\n  Retainer month 4  ",
       }),
     );
-    expect(data.periodLine).toBe(
+    expect(data.itemsNoteParagraphs).toEqual([
       "Covers services rendered Jul 1, 2026 – Jul 31, 2026.",
-    );
-    expect(data.itemsNote).toBe("Retainer month 4");
+      "Retainer month 4",
+    ]);
   });
 
-  it("leaves periodLine null unless both period bounds are set", () => {
-    expect(
-      documentService.assembleInvoiceDocumentData(
-        fakeInvoice({
-          showPeriodLine: true,
-          periodStart: new Date("2026-07-01T00:00:00.000Z"),
-          periodEnd: null,
-        }),
-      ).periodLine,
-    ).toBeNull();
-    expect(
-      documentService.assembleInvoiceDocumentData(
-        fakeInvoice({
-          showPeriodLine: true,
-          periodStart: null,
-          periodEnd: null,
-        }),
-      ).periodLine,
-    ).toBeNull();
-  });
-
-  it("leaves periodLine null when the invoice has not opted in, even with both dates set", () => {
+  it("never prints the period from the structured dates on its own", () => {
     const data = documentService.assembleInvoiceDocumentData(
       fakeInvoice({
-        showPeriodLine: false,
         periodStart: new Date("2026-07-01T00:00:00.000Z"),
         periodEnd: new Date("2026-07-31T00:00:00.000Z"),
-        itemsNote: "Retainer month 4",
+        itemsNote: null,
       }),
     );
-    expect(data.periodLine).toBeNull();
-    expect(data.itemsNote).toBe("Retainer month 4");
+    expect(data.itemsNoteParagraphs).toEqual([]);
   });
 });

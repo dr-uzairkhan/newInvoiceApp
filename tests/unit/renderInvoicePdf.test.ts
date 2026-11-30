@@ -1,3 +1,4 @@
+import { noteParagraphs } from "@/lib/invoicePeriod";
 import { describe, expect, it } from "vitest";
 import { PDFDocument } from "pdf-lib";
 import { renderInvoicePdf } from "@/lib/pdf/renderInvoicePdf";
@@ -53,7 +54,6 @@ function fakeData(
       },
     ],
     allItemsFlat: false,
-    periodLine: null,
     itemsNote: null,
     subtotal: "300",
     total: "300",
@@ -62,6 +62,10 @@ function fakeData(
     convertedCurrency: null,
     bottomNote: null,
     ...overrides,
+    // Mirrors documentService: the paragraphs follow itemsNote unless a test sets them.
+    itemsNoteParagraphs:
+      overrides.itemsNoteParagraphs ??
+      noteParagraphs(overrides.itemsNote ?? null),
   };
 }
 

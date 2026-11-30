@@ -113,6 +113,18 @@ describe("aiTextService.updateNoteDates", () => {
     ).toBeNull();
   });
 
+  it("returns null when the model changed more than the dates, so the note stays as written", async () => {
+    runWithFallback.mockResolvedValue({
+      text: "Portal work and extra support, 1st – 15th Nov 2026",
+    });
+    expect(
+      await aiTextService.updateNoteDates(
+        "Work on the portal, 16th – 31st Oct 2026",
+        period,
+      ),
+    ).toBeNull();
+  });
+
   it("the system prompt confines the change to dates and demands the JSON shape", () => {
     const prompt = buildUpdateNoteDatesSystemPrompt(period);
     expect(prompt).toContain("Change nothing except those dates");

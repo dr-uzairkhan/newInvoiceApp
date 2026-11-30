@@ -239,7 +239,11 @@ function drawTableHeader(
   const size = 8.5;
   drawLine(writer, "ITEM", { x: COL_DESCRIPTION_X, size, font: fonts.bold });
   for (const cell of layout.headerCells) {
-    drawLine(writer, cell.label, { rightX: cell.rightX, size, font: fonts.bold });
+    drawLine(writer, cell.label, {
+      rightX: cell.rightX,
+      size,
+      font: fonts.bold,
+    });
   }
   writer.y += size * 1.2 + SPACE_2;
 }
@@ -426,9 +430,8 @@ export async function renderInvoicePdf(
   }
   writer.y += SPACE_1;
 
-  // Period line + items note: same italic 8pt treatment, period first (mirrors InvoiceDocument.tsx / buildInvoiceWorkbook.ts).
-  for (const noteText of [data.periodLine, data.itemsNote]) {
-    if (!noteText) continue;
+  // Items note: one italic 8pt paragraph per line of the note (mirrors InvoiceDocument.tsx / buildInvoiceWorkbook.ts).
+  for (const noteText of data.itemsNoteParagraphs) {
     const noteLines = wrapText(noteText, fonts.italic, 8, CONTENT_WIDTH);
     ensureSpace(writer, noteLines.length * (8 * 1.3) + SPACE_2);
     drawWrapped(writer, noteLines, {
